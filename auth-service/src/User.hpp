@@ -144,11 +144,16 @@ public:
     StatusVisibility getStatusVisibility() const { return statusVisibility; }
     bool getIsBlocked() const { return isBlocked; }
     int getTokenVersion() const { return tokenVersion; }
+    int getFailedLoginAttempts() const { return failedLoginAttempts; }
+    std::int64_t getLockedUntilEpochSeconds() const { return lockedUntilEpochSeconds; }
 
     // No setter for passwordHash or role: use changePassword / the Admin class.
     void setIdentifier(std::int64_t newIdentifier) { identifier = newIdentifier; }
     void setStatusVisibility(StatusVisibility newVisibility) { statusVisibility = newVisibility; }
     void setIsBlocked(bool newIsBlocked) { isBlocked = newIsBlocked; }
+        // Login lock (columns failed_login_attempts and locked_until), managed by LoginLimiter.
+    void setFailedLoginAttempts(int newFailedLoginAttempts) { failedLoginAttempts = newFailedLoginAttempts; }
+    void setLockedUntilEpochSeconds(std::int64_t newLockedUntil) { lockedUntilEpochSeconds = newLockedUntil; }
 
     static constexpr std::size_t minimumPasswordLength = 12;
 
@@ -163,6 +168,8 @@ private:
     StatusVisibility statusVisibility = StatusVisibility::Contacts;
     bool isBlocked = false;
     int tokenVersion = 1;         // tokens with an older version are rejected
+    int failedLoginAttempts = 0;
+    std::int64_t lockedUntilEpochSeconds = 0;  // seconds since 1970-01-01 UTC, 0 = not locked
 };
 
 class Admin : public User {

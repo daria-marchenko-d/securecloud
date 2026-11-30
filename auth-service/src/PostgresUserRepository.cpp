@@ -2,6 +2,8 @@
 
 #include <stdexcept>
 
+#include "PostgresQuery.hpp"
+
 namespace {
 
 // Role names from database/seeds/001_roles.sql
@@ -10,21 +12,11 @@ const char* const defaultRoleName = "terrain";
 
 const char* const selectUserColumns =
     "SELECT u.id, u.email, u.password_hash, u.first_name, u.last_name, "
-    "       u.is_active, u.token_version, "
+    "       u.is_active, u.token_version, u.failed_login_attempts, "
+    "       COALESCE(EXTRACT(EPOCH FROM u.locked_until)::BIGINT, 0) AS locked_until_epoch, "
     "       EXISTS (SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id "
     "               WHERE ur.user_id = u.id AND r.name = 'admin') AS is_admin "
     "FROM users u ";
-
-// exec_params is deprecated since libpqxx 7.10, exec(query, params) does not exist before it
-template<typename... Values>
-pqxx::result execute(pqxx::work& transaction, const std::string& query, const Values&... values)
-{
-#if PQXX_VERSION_MAJOR > 7 || (PQXX_VERSION_MAJOR == 7 && PQXX_VERSION_MINOR >= 10)
-    return transaction.exec(query, pqxx::params{values...});
-#else
-    return transaction.exec_params(query, values...);
-#endif
-}
 
 std::unique_ptr<User> userFromRow(const pqxx::row& row)
 {
@@ -36,16 +28,21 @@ std::unique_ptr<User> userFromRow(const pqxx::row& row)
     const bool isBlocked = !row["is_active"].as<bool>();
     const int tokenVersion = row["token_version"].as<int>();
 
+    std::unique_ptr<User> user;
     if (row["is_admin"].as<bool>()) {
-        return std::make_unique<Admin>(identifier, std::move(email), std::move(passwordHash),
+        user = std::make_unique<Admin>(identifier, std::move(email), std::move(passwordHash),
                                        std::move(firstName), std::move(lastName),
                                        UserStatus::Offline, StatusVisibility::Contacts,
                                        isBlocked, tokenVersion);
+    } else {
+        user = std::make_unique<User>(identifier, std::move(email), std::move(passwordHash),
+                                      Role::User, std::move(firstName), std::move(lastName),
+                                      UserStatus::Offline, StatusVisibility::Contacts,
+                                      isBlocked, tokenVersion);
     }
-    return std::make_unique<User>(identifier, std::move(email), std::move(passwordHash),
-                                  Role::User, std::move(firstName), std::move(lastName),
-                                  UserStatus::Offline, StatusVisibility::Contacts,
-                                  isBlocked, tokenVersion);
+    user->setFailedLoginAttempts(row["failed_login_attempts"].as<int>());
+    user->setLockedUntilEpochSeconds(row["locked_until_epoch"].as<std::int64_t>());
+    return user;
 }
 
 }
@@ -67,57 +64,85 @@ std::unique_ptr<User> PostgresUserRepository::findByEmail(const std::string& ema
 
 bool PostgresUserRepository::existsByEmail(const std::string& email) const
 {
-    pqxx::work transaction(connection);
-    const pqxx::result result = execute(transaction,
-        "SELECT EXISTS (SELECT 1 FROM users WHERE email = $1)", email);
-    transaction.commit();
+    const auto operation = [&](pqxx::work& transaction) {
+        return executeQuery(transaction, "SELECT EXISTS (SELECT 1 FROM users WHERE email = $1)", email);
+    };
+    const pqxx::result result = connection.run(operation);
     return result[0][0].as<bool>();
 }
 
 std::int64_t PostgresUserRepository::create(const User& user)
 {
-    pqxx::work transaction(connection);
+    const auto operation = [&](pqxx::work& transaction) {
+        pqxx::result insertedRow = executeQuery(transaction,
+            "INSERT INTO users (email, password_hash, first_name, last_name, is_active, token_version) "
+            "VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+            user.getEmail(), user.getPasswordHash(), user.getFirstName(), user.getLastName(),
+            !user.getIsBlocked(), user.getTokenVersion());
+        const auto newIdentifier = insertedRow[0][0].as<std::int64_t>();
 
-    const pqxx::result inserted = execute(transaction,
-        "INSERT INTO users (email, password_hash, first_name, last_name, is_active, token_version) "
-        "VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
-        user.getEmail(), user.getPasswordHash(), user.getFirstName(), user.getLastName(),
-        !user.getIsBlocked(), user.getTokenVersion());
-    const auto newIdentifier = inserted[0][0].as<std::int64_t>();
+        const std::string roleName = user.getRole() == Role::Admin ? adminRoleName : defaultRoleName;
+        const pqxx::result roleLink = executeQuery(transaction,
+            "INSERT INTO user_roles (user_id, role_id) SELECT $1, id FROM roles WHERE name = $2",
+            newIdentifier, roleName);
+        if (roleLink.affected_rows() != 1) {
+            throw std::runtime_error("Role '" + roleName // GCOVR_EXCL_LINE roles seed not run
+                                     + "' not found: run database/seeds/001_roles.sql"); // GCOVR_EXCL_LINE
+        }
 
-    const std::string roleName = user.getRole() == Role::Admin ? adminRoleName : defaultRoleName;
-    const pqxx::result roleLink = execute(transaction,
-        "INSERT INTO user_roles (user_id, role_id) SELECT $1, id FROM roles WHERE name = $2",
-        newIdentifier, roleName);
-    if (roleLink.affected_rows() != 1) {
-        throw std::runtime_error("Role '" + roleName
-                                 + "' not found: run database/seeds/001_roles.sql");
-    }
-
-    transaction.commit();  // nothing is saved if anything above failed
-    return newIdentifier;
+        return insertedRow;  // nothing is saved if anything above failed
+    };
+    const pqxx::result inserted = connection.run(operation);
+    return inserted[0][0].as<std::int64_t>();
 }
 
 bool PostgresUserRepository::update(const User& user)
 {
-    pqxx::work transaction(connection);
-    const pqxx::result result = execute(transaction,
-        "UPDATE users SET email = $2, password_hash = $3, first_name = $4, last_name = $5, "
-        "is_active = $6, token_version = $7, updated_at = CURRENT_TIMESTAMP "
-        "WHERE id = $1",
-        user.getIdentifier(), user.getEmail(), user.getPasswordHash(),
-        user.getFirstName(), user.getLastName(), !user.getIsBlocked(), user.getTokenVersion());
-    transaction.commit();
+    const auto operation = [&](pqxx::work& transaction) {
+        return executeQuery(transaction,
+            "UPDATE users SET email = $2, password_hash = $3, first_name = $4, last_name = $5, "
+            "is_active = $6, token_version = $7, failed_login_attempts = $8, "
+            "locked_until = to_timestamp(NULLIF($9::BIGINT, 0)), updated_at = CURRENT_TIMESTAMP "
+            "WHERE id = $1",
+            user.getIdentifier(), user.getEmail(), user.getPasswordHash(),
+            user.getFirstName(), user.getLastName(), !user.getIsBlocked(), user.getTokenVersion(),
+            user.getFailedLoginAttempts(), user.getLockedUntilEpochSeconds());
+    };
+    const pqxx::result result = connection.run(operation);
     return result.affected_rows() == 1;
+}
+
+std::vector<std::unique_ptr<User>> PostgresUserRepository::findAll() const
+{
+    const auto operation = [&](pqxx::work& transaction) {
+        return transaction.exec(std::string(selectUserColumns) + "ORDER BY u.id");
+    };
+    const pqxx::result result = connection.run(operation);
+
+    std::vector<std::unique_ptr<User>> users;
+    for (const pqxx::row& row : result) {
+        users.push_back(userFromRow(row));
+    }
+    return users;
+}
+
+bool PostgresUserRepository::checkConnection() const
+{
+    try {
+        connection.run([](pqxx::work& transaction) { return transaction.exec("SELECT 1"); });
+        return true;
+    } catch (const std::exception&) { // GCOVR_EXCL_LINE database stopped while running
+        return false; // GCOVR_EXCL_LINE
+    } // GCOVR_EXCL_LINE
 }
 
 std::unique_ptr<User> PostgresUserRepository::findOne(const std::string& condition,
                                                       const std::string& value) const
 {
-    pqxx::work transaction(connection);
-    const pqxx::result result = execute(transaction,
-        std::string(selectUserColumns) + condition, value);
-    transaction.commit();
+    const auto operation = [&](pqxx::work& transaction) {
+        return executeQuery(transaction, std::string(selectUserColumns) + condition, value);
+    };
+    const pqxx::result result = connection.run(operation);
 
     if (result.empty()) {
         return nullptr;

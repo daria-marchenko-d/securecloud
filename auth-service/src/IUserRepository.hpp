@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "User.hpp"
 
@@ -20,4 +21,10 @@ public:
 
     // false = no user with this identifier
     virtual bool update(const User& user) = 0;
+
+    // every user, ordered by identifier
+    virtual std::vector<std::unique_ptr<User>> findAll() const = 0;
+
+    // false = the storage cannot be reached (used by GET /health)
+    virtual bool checkConnection() const = 0;
 };
