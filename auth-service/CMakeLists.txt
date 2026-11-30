@@ -33,9 +33,18 @@
 #     endif()
 # endif()
 
+# # jwt-cpp (header only) signs tokens with OpenSSL
+# find_package(OpenSSL REQUIRED)
+# find_path(JWT_CPP_INCLUDE_DIR jwt-cpp/jwt.h
+#     HINTS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/jwt-cpp/include)
+# if(NOT JWT_CPP_INCLUDE_DIR)
+#     message(FATAL_ERROR "jwt-cpp not found. Run: pacman -S mingw-w64-x86_64-jwt-cpp")
+# endif()
+
 # add_library(auth_deps INTERFACE)
-# target_include_directories(auth_deps INTERFACE ${SODIUM_INCLUDE_DIR})
-# target_link_libraries(auth_deps INTERFACE ${SODIUM_LIBRARY} libpqxx::pqxx)
+# target_include_directories(auth_deps INTERFACE ${SODIUM_INCLUDE_DIR} ${JWT_CPP_INCLUDE_DIR})
+# target_link_libraries(auth_deps INTERFACE
+#     ${SODIUM_LIBRARY} libpqxx::pqxx OpenSSL::SSL OpenSSL::Crypto)
 
 # # all sources except main.cpp go into a library, so the tests can reuse them
 # file(GLOB_RECURSE AUTH_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp)
@@ -102,18 +111,42 @@ if(NOT TARGET libpqxx::pqxx)
     endif()
 endif()
 
-# jwt-cpp (header only) signs tokens with OpenSSL
+# jwt-cpp (header only, copied into third_party) signs tokens with OpenSSL
 find_package(OpenSSL REQUIRED)
 find_path(JWT_CPP_INCLUDE_DIR jwt-cpp/jwt.h
     HINTS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/jwt-cpp/include)
 if(NOT JWT_CPP_INCLUDE_DIR)
-    message(FATAL_ERROR "jwt-cpp not found. Run: pacman -S mingw-w64-x86_64-jwt-cpp")
+    message(FATAL_ERROR "jwt-cpp not found. Expected: third_party/jwt-cpp/include/jwt-cpp/jwt.h")
 endif()
 
+# Crow (HTTP server and JSON, header only, copied into third_party)
+find_path(CROW_INCLUDE_DIR crow.h
+    HINTS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/crow/include)
+if(NOT CROW_INCLUDE_DIR)
+    message(FATAL_ERROR "Crow not found. Expected: third_party/crow/include/crow.h")
+endif()
+
+# Asio (network library used by Crow, header only, copied into third_party)
+find_path(ASIO_INCLUDE_DIR asio.hpp
+    HINTS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/asio/include)
+if(NOT ASIO_INCLUDE_DIR)
+    message(FATAL_ERROR "Asio not found. Expected: third_party/asio/include/asio.hpp")
+endif()
+
+find_package(Threads REQUIRED)
+
 add_library(auth_deps INTERFACE)
-target_include_directories(auth_deps INTERFACE ${SODIUM_INCLUDE_DIR} ${JWT_CPP_INCLUDE_DIR})
+target_include_directories(auth_deps INTERFACE
+    ${SODIUM_INCLUDE_DIR} ${JWT_CPP_INCLUDE_DIR} ${CROW_INCLUDE_DIR} ${ASIO_INCLUDE_DIR})
 target_link_libraries(auth_deps INTERFACE
-    ${SODIUM_LIBRARY} libpqxx::pqxx OpenSSL::SSL OpenSSL::Crypto)
+    ${SODIUM_LIBRARY} libpqxx::pqxx OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
+# CROW_ENABLE_SSL turns on HTTPS in Crow
+target_compile_definitions(auth_deps INTERFACE CROW_ENABLE_SSL ASIO_STANDALONE)
+if(WIN32)
+    # Windows 10 network API; keep windows.h from defining min/max macros
+    target_compile_definitions(auth_deps INTERFACE _WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_link_libraries(auth_deps INTERFACE ws2_32 mswsock)
+endif()
 
 # all sources except main.cpp go into a library, so the tests can reuse them
 file(GLOB_RECURSE AUTH_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp)
@@ -144,3 +177,4 @@ if(TEST_SOURCES)
     endif()
     add_test(NAME auth-tests COMMAND auth-tests)
 endif()
+

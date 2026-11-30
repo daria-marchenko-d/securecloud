@@ -53,6 +53,9 @@ logs/
 data/
 postgres-data/
 
+build/
+certs/
+
 # Docker local overrides
 docker-compose.override.yml
 
@@ -63,4 +66,5 @@ docker-compose.override.yml
 
 # OS
 Thumbs.db
-.DS_Store
+.DS_Storebuild/
+certs/
