@@ -3,7 +3,9 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "IUserRepository.hpp"
 #include "User.hpp"
@@ -22,6 +24,10 @@ public:
 
     std::unique_ptr<User> findByEmail(const std::string& email) const override
     {
+        if (throwOnNextCall) {
+            throwOnNextCall = false;
+            throw std::runtime_error("simulated database failure");
+        }
         for (const auto& [identifier, user] : users) {
             if (user.getEmail() == email) {
                 return copyOf(user);
@@ -56,11 +62,28 @@ public:
         return true;
     }
 
+    std::vector<std::unique_ptr<User>> findAll() const override
+    {
+        std::vector<std::unique_ptr<User>> allUsers;
+        for (const auto& [identifier, user] : users) {
+            allUsers.push_back(copyOf(user));
+        }
+        return allUsers;
+    }
+
+    bool checkConnection() const override
+    {
+        return isConnectionAvailable;
+    }
+
+    bool isConnectionAvailable = true;  // tests set false to simulate a database failure
+    mutable bool throwOnNextCall = false;  // next findByEmail throws, as a broken connection does
+
 private:
     static std::unique_ptr<User> copyOf(const User& user)
     {
         if (user.getRole() == Role::Admin) {
-            return std::make_unique<Admin>(user.getIdentifier(),
+            auto admin = std::make_unique<Admin>(user.getIdentifier(),
                                            user.getEmail(),
                                            user.getPasswordHash(),
                                            user.getFirstName(),
@@ -69,6 +92,9 @@ private:
                                            user.getStatusVisibility(),
                                            user.getIsBlocked(),
                                            user.getTokenVersion());
+            admin->setFailedLoginAttempts(user.getFailedLoginAttempts());
+            admin->setLockedUntilEpochSeconds(user.getLockedUntilEpochSeconds());
+            return admin;
         }
         return std::make_unique<User>(user);
     }

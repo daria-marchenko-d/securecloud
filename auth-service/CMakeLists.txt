@@ -83,6 +83,16 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+
+# cmake -DAUTH_ENABLE_COVERAGE=ON : measure which lines the tests execute (gcovr reads the result)
+option(AUTH_ENABLE_COVERAGE "Build with code coverage (g++ --coverage)" OFF)
+if(AUTH_ENABLE_COVERAGE)
+    add_compile_options(--coverage -O0 -g)
+    add_link_options(--coverage)
+endif()
+
+enable_testing()
+
 # MSYS2 MinGW64 libraries (libsodium, libpqxx)
 list(APPEND CMAKE_PREFIX_PATH "C:/Program Files/msys64/mingw64" "C:/msys64/mingw64")
 

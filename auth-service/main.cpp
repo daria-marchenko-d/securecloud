@@ -61,6 +61,7 @@
 #include "LoginLimiter.hpp"
 #include "PasswordHasher.hpp"
 #include "User.hpp"
+#include "PostgresSessionRepository.hpp"
 #include "PostgresUserRepository.hpp"
 
 namespace {
@@ -72,10 +73,13 @@ std::string environmentValueOr(const char* name, const std::string& fallback)
 }
 
 // Without a first admin nobody could block users, because /auth/register only creates users.
+// Both names are accepted: AUTH_ADMIN_* and SECURECLOUD_ADMIN_* (team .env file).
 void createFirstAdminIfConfigured(IUserRepository& userRepository)
 {
-    const std::string adminEmail = environmentValueOr("AUTH_ADMIN_EMAIL", "");
-    const std::string adminPassword = environmentValueOr("AUTH_ADMIN_PASSWORD", "");
+    const std::string adminEmail = environmentValueOr("AUTH_ADMIN_EMAIL",
+        environmentValueOr("SECURECLOUD_ADMIN_EMAIL", ""));
+    const std::string adminPassword = environmentValueOr("AUTH_ADMIN_PASSWORD",
+        environmentValueOr("SECURECLOUD_ADMIN_PASSWORD", ""));
     if (adminEmail.empty() || adminPassword.empty()) {
         std::cout << "[auth-service] AUTH_ADMIN_EMAIL / AUTH_ADMIN_PASSWORD not set: no admin created\n";
         return;
@@ -118,8 +122,10 @@ int main()
     const std::string connectionString = environmentValueOr("AUTH_DB_CONNSTR",
         "host=localhost port=5432 dbname=securecloud user=securecloud_app");
     std::unique_ptr<PostgresUserRepository> userRepository;
+    std::unique_ptr<PostgresSessionRepository> sessionRepository;
     try {
         userRepository = std::make_unique<PostgresUserRepository>(connectionString);
+        sessionRepository = std::make_unique<PostgresSessionRepository>(connectionString);
         createFirstAdminIfConfigured(*userRepository);
     } catch (const std::exception& error) {
         std::cerr << "[auth-service] PostgreSQL error: " << error.what() << "\n";
@@ -129,7 +135,8 @@ int main()
 
     const JwtManager jwtManager(jwtSecretKey, std::chrono::hours(1));
     LoginLimiter loginLimiter(6, std::chrono::minutes(15), std::chrono::minutes(15));
-    AuthService authService(*userRepository, jwtManager, loginLimiter);
+    AuthService authService(*userRepository, *sessionRepository, jwtManager, loginLimiter,
+                            std::chrono::hours(24 * 7));
     AuthController authController(authService);
 
     crow::SimpleApp application;

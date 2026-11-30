@@ -170,7 +170,7 @@ std::string userStatusToString(UserStatus status)
     case UserStatus::Offline:
         return "OFFLINE";
     }
-    throw std::invalid_argument("Unknown user status");
+    throw std::invalid_argument("Unknown user status");// GCOVR_EXCL_LINE every enum value is handled above
 }
 
 UserStatus userStatusFromString(const std::string& text)
@@ -200,7 +200,7 @@ std::string statusVisibilityToString(StatusVisibility visibility)
     case StatusVisibility::Nobody:
         return "NOBODY";
     }
-    throw std::invalid_argument("Unknown status visibility");
+    throw std::invalid_argument("Unknown status visibility");// GCOVR_EXCL_LINE every enum value is handled above
 }
 
 StatusVisibility statusVisibilityFromString(const std::string& text)
